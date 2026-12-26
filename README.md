@@ -11,6 +11,7 @@
 [![Total Downloads](https://img.shields.io/github/downloads/Md-Ehthisham/System-Pulse/total?style=for-the-badge&color=58a6ff&labelColor=10151e)](https://github.com/Md-Ehthisham/System-Pulse/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-x64-0078D6?style=for-the-badge&logo=windows&logoColor=white&labelColor=10151e)](https://github.com/Md-Ehthisham/System-Pulse/releases/latest)
 [![Built with Rust](https://img.shields.io/badge/Rust-Native_Win32%2FGDI-orange?style=for-the-badge&logo=rust&labelColor=10151e)](#-build-from-source)
+[![License: MIT](https://img.shields.io/github/license/Md-Ehthisham/System-Pulse?style=for-the-badge&color=a371f7&labelColor=10151e)](LICENSE)
 
 <br />
 
