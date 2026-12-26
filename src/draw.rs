@@ -1,4 +1,8 @@
 use super::*;
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, Path, PathBuilder,
+    Pixmap, Point, Rect, SpreadMode, Stroke, Transform,
+};
 pub const SOFT: usize = 0;
 pub const ORBIT: usize = 1;
 pub const BRUTAL: usize = 2;
@@ -307,22 +311,22 @@ fn look(c: Config) -> Look {
             flat: false,
         },
         GLASS => Look {
-            e: 22,
-            face: blend(p.bg, 0xffffff, if light { 0.6 } else { 0.11 }),
-            border: blend(p.bg, 0xffffff, if light { 0.9 } else { 0.3 }),
+            e: 24,
+            face: blend(p.bg, 0xffffff, if light { 0.68 } else { 0.14 }),
+            border: blend(p.bg, 0xffffff, if light { 0.94 } else { 0.36 }),
             bw: 1,
-            shadow: 0,
-            sd: 0,
-            hi: 0,
+            shadow: blend(p.bg, 0, 0.32),
+            sd: 2,
+            hi: blend(p.bg, 0xffffff, if light { 0.98 } else { 0.55 }),
             flat: false,
         },
         LIQUID => Look {
             e: 30,
-            face: blend(p.bg, 0xffffff, if light { 0.55 } else { 0.09 }),
-            border: blend(p.bg, 0xffffff, if light { 0.95 } else { 0.42 }),
+            face: blend(p.bg, 0xffffff, if light { 0.62 } else { 0.12 }),
+            border: blend(p.bg, 0xffffff, if light { 0.96 } else { 0.48 }),
             bw: 1,
-            shadow: 0,
-            sd: 0,
+            shadow: blend(p.bg, 0, 0.35),
+            sd: 3,
             hi: 0xffffff,
             flat: false,
         },
@@ -437,35 +441,175 @@ fn selected(c: Config, i: usize, j: usize) -> bool {
 fn pct(n: Option<f32>) -> String {
     n.map(|v| format!("{v:.0}%")).unwrap_or("--".into())
 }
-struct Canvas(HDC, f32);
-impl Canvas {
-    fn p(&self, x: i32) -> i32 {
-        (x as f32 * self.1).round() as i32
+struct TextCmd {
+    x: i32,
+    y: i32,
+    size: i32,
+    weight: i32,
+    color: u32,
+    align: u32,
+    text: String,
+}
+
+fn sk_color(bgr: u32, alpha: u8) -> Color {
+    Color::from_rgba8(
+        (bgr & 0xff) as u8,
+        ((bgr >> 8) & 0xff) as u8,
+        ((bgr >> 16) & 0xff) as u8,
+        alpha,
+    )
+}
+
+fn solid_paint(bgr: u32, alpha: u8) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(sk_color(bgr, alpha));
+    p.anti_alias = true;
+    p
+}
+
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    if w <= 0. || h <= 0. {
+        return None;
     }
-    // Core text routine. Weights: 400 captions, 600 titles, 700 values.
+    let r = r.clamp(0., w.min(h) * 0.5);
+    if r <= 0.4 {
+        return Some(PathBuilder::from_rect(Rect::from_xywh(x, y, w, h)?));
+    }
+    let k = r * 0.55228475;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+struct Canvas {
+    dc: HDC,
+    scale: f32,
+    pix: std::cell::RefCell<Pixmap>,
+    texts: std::cell::RefCell<Vec<TextCmd>>,
+    align: std::cell::Cell<u32>,
+}
+
+impl Canvas {
+    fn new(dc: HDC, scale: f32, w: u32, h: u32, bg: u32) -> Self {
+        let mut pix = Pixmap::new(w.max(1), h.max(1)).expect("pixmap");
+        let top = blend(bg, rgb(0xff, 0xff, 0xff), 0.03);
+        let bot = blend(bg, rgb(0x00, 0x00, 0x00), 0.14);
+        if let Some(shader) = LinearGradient::new(
+            Point::from_xy(0., 0.),
+            Point::from_xy(0., h as f32),
+            vec![
+                GradientStop::new(0.0, sk_color(top, 255)),
+                GradientStop::new(1.0, sk_color(bot, 255)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            let mut p = Paint::default();
+            p.shader = shader;
+            if let Some(rect) = Rect::from_xywh(0., 0., w as f32, h as f32) {
+                pix.fill_rect(rect, &p, Transform::identity(), None);
+            }
+        } else {
+            pix.fill(sk_color(bg, 255));
+        }
+        Self {
+            dc,
+            scale,
+            pix: std::cell::RefCell::new(pix),
+            texts: std::cell::RefCell::new(Vec::new()),
+            align: std::cell::Cell::new(TA_LEFT),
+        }
+    }
+    fn p(&self, x: i32) -> i32 {
+        (x as f32 * self.scale).round() as i32
+    }
+    fn f(&self, x: i32) -> f32 {
+        x as f32 * self.scale
+    }
+    fn set_align(&self, align: u32) {
+        self.align.set(align);
+    }
+    // Queue text to be drawn with ClearType GDI on top of the anti-aliased Pixmap.
     unsafe fn text(&self, x: i32, y: i32, size: i32, weight: i32, color: u32, str: &str) {
-        let f = CreateFontW(
-            -self.p(size),
-            0,
-            0,
-            0,
+        self.texts.borrow_mut().push(TextCmd {
+            x,
+            y,
+            size,
             weight,
+            color,
+            align: self.align.get(),
+            text: str.to_string(),
+        });
+    }
+    unsafe fn flush_to_dc(&self) {
+        let mut pix = self.pix.borrow_mut();
+        let (w, h) = (pix.width() as i32, pix.height() as i32);
+        let data = pix.data_mut();
+        for px in data.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        SetDIBitsToDevice(
+            self.dc,
+            0,
+            0,
+            w as _,
+            h as _,
             0,
             0,
             0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            wide("Segoe UI").as_ptr(),
+            h as _,
+            data.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
         );
-        let old = SelectObject(self.0, f);
-        SetTextColor(self.0, color);
-        let t = wide(str);
-        TextOutW(self.0, self.p(x), self.p(y), t.as_ptr(), (t.len() - 1) as _);
-        SelectObject(self.0, old);
-        DeleteObject(f);
+        for cmd in self.texts.borrow().iter() {
+            SetTextAlign(self.dc, cmd.align);
+            let f = CreateFontW(
+                -self.p(cmd.size),
+                0,
+                0,
+                0,
+                cmd.weight,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                wide("Segoe UI").as_ptr(),
+            );
+            let old = SelectObject(self.dc, f);
+            SetTextColor(self.dc, cmd.color);
+            let t = wide(&cmd.text);
+            TextOutW(
+                self.dc,
+                self.p(cmd.x),
+                self.p(cmd.y),
+                t.as_ptr(),
+                (t.len() - 1) as _,
+            );
+            SelectObject(self.dc, old);
+            DeleteObject(f);
+        }
+        SetTextAlign(self.dc, TA_LEFT);
     }
     unsafe fn label(&self, x: i32, y: i32, size: i32, color: u32, str: &str) {
         self.text(x, y, size, 600, color, str)
@@ -476,26 +620,48 @@ impl Canvas {
     unsafe fn value(&self, x: i32, y: i32, size: i32, color: u32, str: &str) {
         self.text(x, y, size, 700, color, str)
     }
+    fn fill_rr(&self, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32, alpha: u8) {
+        if let Some(path) = rounded_rect(x, y, w, h, r) {
+            self.pix.borrow_mut().fill_path(
+                &path,
+                &solid_paint(color, alpha),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
     // Rounded rectangle with corner ellipse size e, no outline.
     unsafe fn card_r(&self, x: i32, y: i32, w: i32, h: i32, e: i32, color: u32) {
-        let b = CreateSolidBrush(color);
-        let old = SelectObject(self.0, b);
-        RoundRect(
-            self.0,
-            self.p(x),
-            self.p(y),
-            self.p(x + w),
-            self.p(y + h),
-            self.p(e),
-            self.p(e),
+        if w <= 7 && h <= 7 && (w - h).abs() <= 1 && e >= 6 {
+            let cx = self.f(x) + self.f(w) * 0.5;
+            let cy = self.f(y) + self.f(h) * 0.5;
+            let r = self.f(w.min(h)) * 0.5;
+            if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
+                self.pix.borrow_mut().fill_path(
+                    &path,
+                    &solid_paint(color, 255),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+                return;
+            }
+        }
+        self.fill_rr(
+            self.f(x),
+            self.f(y),
+            self.f(w),
+            self.f(h),
+            self.f(e) * 0.5,
+            color,
+            255,
         );
-        SelectObject(self.0, old);
-        DeleteObject(b);
     }
     unsafe fn card(&self, x: i32, y: i32, w: i32, h: i32, color: u32) {
         self.card_r(x, y, w, h, 12, color)
     }
-    // Rounded rectangle with a solid outline of width bw.
+    // Rounded rectangle with a solid anti-aliased outline of width bw.
     unsafe fn round(
         &self,
         x: i32,
@@ -507,150 +673,336 @@ impl Canvas {
         border: u32,
         bw: i32,
     ) {
-        let b = CreateSolidBrush(face);
-        let pen = CreatePen(0, self.p(bw).max(1), border);
-        let ob = SelectObject(self.0, b);
-        let op = SelectObject(self.0, pen);
-        RoundRect(
-            self.0,
-            self.p(x),
-            self.p(y),
-            self.p(x + w),
-            self.p(y + h),
-            self.p(e),
-            self.p(e),
-        );
-        SelectObject(self.0, ob);
-        SelectObject(self.0, op);
-        DeleteObject(b);
-        DeleteObject(pen);
+        let (fx, fy, fw, fh, fr) = (self.f(x), self.f(y), self.f(w), self.f(h), self.f(e) * 0.5);
+        if let Some(path) = rounded_rect(fx, fy, fw, fh, fr) {
+            let mut pix = self.pix.borrow_mut();
+            pix.fill_path(
+                &path,
+                &solid_paint(face, 255),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+            let mut stroke = Stroke::default();
+            stroke.width = self.f(bw).max(1.);
+            pix.stroke_path(
+                &path,
+                &solid_paint(border, 255),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
+        }
     }
-    // One tile in the current style: hard or soft shadow, border, face, and top highlight.
+    fn fill_rr_grad(&self, x: f32, y: f32, w: f32, h: f32, r: f32, top: u32, bot: u32) {
+        if let Some(path) = rounded_rect(x, y, w, h, r) {
+            let mut p = Paint::default();
+            p.anti_alias = true;
+            if let Some(shader) = LinearGradient::new(
+                Point::from_xy(0., y),
+                Point::from_xy(0., y + h),
+                vec![
+                    GradientStop::new(0.0, sk_color(top, 255)),
+                    GradientStop::new(1.0, sk_color(bot, 255)),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            ) {
+                p.shader = shader;
+            } else {
+                p.set_color(sk_color(top, 255));
+            }
+            self.pix.borrow_mut().fill_path(
+                &path,
+                &p,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    // One tile in the current style: soft or hard shadow, gradient face, crisp rim, and top specular highlight.
     unsafe fn tile(&self, x: i32, y: i32, w: i32, h: i32, k: Look) {
         if k.flat {
             return;
         }
         if k.sd > 0 {
-            self.card_r(x + k.sd, y + k.sd, w, h, k.e, k.shadow);
-        }
-        if k.bw > 0 {
-            self.round(x, y, w, h, k.e, k.face, k.border, k.bw);
-        } else {
-            self.card_r(x, y, w, h, k.e, k.face);
-        }
-        if k.hi != 0 {
-            self.card_r(x + k.e / 2 + 2, y + 2, w - k.e - 4, 2, 1, k.hi);
-        }
-    }
-    // Soft UI depth: a 3px offset shade under a face card, matching the reference-1 tiles.
-    unsafe fn shadow(&self, x: i32, y: i32, w: i32, h: i32, shade: u32, face: u32) {
-        self.card(x + 2, y + 3, w, h, shade);
-        self.card(x, y, w, h, face);
-    }
-    unsafe fn line(&self, pts: &[(i32, i32)], color: u32, width: i32) {
-        let pen = CreatePen(0, self.p(width).max(1), color);
-        let old = SelectObject(self.0, pen);
-        for (i, &(x, y)) in pts.iter().enumerate() {
-            if i == 0 {
-                MoveToEx(self.0, self.p(x), self.p(y), null_mut());
+            if k.bw >= 2 {
+                self.card_r(x + k.sd, y + k.sd, w, h, k.e, k.shadow);
             } else {
-                LineTo(self.0, self.p(x), self.p(y));
+                for (step, alpha) in [(3.0, 22u8), (1.5, 42u8), (0.0, 68u8)] {
+                    let spread = step * self.scale;
+                    self.fill_rr(
+                        self.f(x + k.sd) - spread * 0.5,
+                        self.f(y + k.sd) - spread * 0.25,
+                        self.f(w) + spread,
+                        self.f(h) + spread,
+                        self.f(k.e) * 0.5 + spread * 0.5,
+                        k.shadow,
+                        alpha,
+                    );
+                }
             }
         }
-        SelectObject(self.0, old);
-        DeleteObject(pen);
+        let (fx, fy, fw, fh, fr) = (self.f(x), self.f(y), self.f(w), self.f(h), self.f(k.e) * 0.5);
+        if k.bw > 0 {
+            if k.bw == 1 {
+                // Glass / Liquid card: diagonal frosted sheen + crisp luminous 1px rim.
+                let top_c = blend(k.face, rgb(0xff, 0xff, 0xff), 0.10);
+                let bot_c = blend(k.face, rgb(0x00, 0x00, 0x00), 0.10);
+                self.fill_rr_grad(fx, fy, fw, fh, fr, top_c, bot_c);
+                if let Some(gloss) = rounded_rect(fx + 1., fy + 1., fw - 2., (fh * 0.42).max(4.), (fr - 1.).max(0.)) {
+                    let mut gp = Paint::default();
+                    gp.anti_alias = true;
+                    if let Some(shader) = LinearGradient::new(
+                        Point::from_xy(0., fy),
+                        Point::from_xy(0., fy + fh * 0.42),
+                        vec![
+                            GradientStop::new(0.0, sk_color(rgb(0xff, 0xff, 0xff), 34)),
+                            GradientStop::new(1.0, sk_color(rgb(0xff, 0xff, 0xff), 0)),
+                        ],
+                        SpreadMode::Pad,
+                        Transform::identity(),
+                    ) {
+                        gp.shader = shader;
+                        self.pix.borrow_mut().fill_path(
+                            &gloss,
+                            &gp,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+                if let Some(path) = rounded_rect(fx + 0.5, fy + 0.5, fw - 1., fh - 1., (fr - 0.5).max(0.)) {
+                    let mut stroke = Stroke::default();
+                    stroke.width = self.scale.max(1.);
+                    self.pix.borrow_mut().stroke_path(
+                        &path,
+                        &solid_paint(k.border, 195),
+                        &stroke,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            } else {
+                self.round(x, y, w, h, k.e, k.face, k.border, k.bw);
+            }
+        } else {
+            let top_c = blend(k.face, rgb(0xff, 0xff, 0xff), 0.06);
+            let bot_c = blend(k.face, rgb(0x00, 0x00, 0x00), 0.08);
+            self.fill_rr_grad(fx, fy, fw, fh, fr, top_c, bot_c);
+            if let Some(path) = rounded_rect(fx + 0.5, fy + 0.5, fw - 1., fh - 1., (fr - 0.5).max(0.)) {
+                let mut stroke = Stroke::default();
+                stroke.width = self.scale.max(1.);
+                self.pix.borrow_mut().stroke_path(
+                    &path,
+                    &solid_paint(rgb(0xff, 0xff, 0xff), 26),
+                    &stroke,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+        if k.hi != 0 {
+            self.fill_rr(
+                self.f(x + k.e / 2 + 2),
+                self.f(y) + self.scale * 1.5,
+                self.f(w - k.e - 4),
+                (self.scale * 1.5).max(1.),
+                1.,
+                k.hi,
+                180,
+            );
+        }
     }
-    // Filled area under a trace run, closed down to the baseline. Uses the NULL pen set in paint().
+    // Soft UI depth: soft multi-pass elevation shadow under a gradient face card with subtle rim.
+    unsafe fn shadow(&self, x: i32, y: i32, w: i32, h: i32, shade: u32, face: u32) {
+        for (oy, spread, alpha) in [(5.0, 5.0, 22u8), (3.0, 2.5, 46u8), (1.5, 0.5, 75u8)] {
+            let s = spread * self.scale;
+            self.fill_rr(
+                self.f(x) + self.scale - s * 0.5,
+                self.f(y) + oy * self.scale - s * 0.25,
+                self.f(w) + s,
+                self.f(h) + s,
+                self.f(12) * 0.5 + s * 0.5,
+                shade,
+                alpha,
+            );
+        }
+        let (fx, fy, fw, fh, fr) = (self.f(x), self.f(y), self.f(w), self.f(h), self.f(12) * 0.5);
+        let top_c = blend(face, rgb(0xff, 0xff, 0xff), 0.05);
+        let bot_c = blend(face, rgb(0x00, 0x00, 0x00), 0.07);
+        self.fill_rr_grad(fx, fy, fw, fh, fr, top_c, bot_c);
+        if let Some(path) = rounded_rect(fx + 0.5, fy + 0.5, fw - 1., fh - 1., (fr - 0.5).max(0.)) {
+            let mut stroke = Stroke::default();
+            stroke.width = self.scale.max(1.);
+            self.pix.borrow_mut().stroke_path(
+                &path,
+                &solid_paint(rgb(0xff, 0xff, 0xff), 24),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    fn stroke_pts(&self, pts: &[(i32, i32)], color: u32, alpha: u8, width: f32) {
+        if pts.len() < 2 {
+            return;
+        }
+        let mut pb = PathBuilder::new();
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            let (fx, fy) = (self.f(x), self.f(y));
+            if i == 0 {
+                pb.move_to(fx, fy);
+            } else {
+                pb.line_to(fx, fy);
+            }
+        }
+        if let Some(path) = pb.finish() {
+            let mut stroke = Stroke::default();
+            stroke.width = width;
+            stroke.line_cap = LineCap::Round;
+            stroke.line_join = LineJoin::Round;
+            self.pix.borrow_mut().stroke_path(
+                &path,
+                &solid_paint(color, alpha),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    unsafe fn line(&self, pts: &[(i32, i32)], color: u32, width: i32) {
+        self.stroke_pts(pts, color, 255, (width as f32 * self.scale).max(1.2));
+    }
+    // Smooth vertical gradient fill under a trace run, closed down to the baseline.
     unsafe fn fill(&self, pts: &[(i32, i32)], base: i32, color: u32) {
         if pts.len() < 2 {
             return;
         }
-        let mut poly: Vec<POINT> = pts
-            .iter()
-            .map(|&(x, y)| POINT {
-                x: self.p(x),
-                y: self.p(y),
-            })
-            .collect();
-        let (first, last) = (pts[0].0, pts[pts.len() - 1].0);
-        poly.push(POINT {
-            x: self.p(last),
-            y: self.p(base),
-        });
-        poly.push(POINT {
-            x: self.p(first),
-            y: self.p(base),
-        });
-        let b = CreateSolidBrush(color);
-        let old = SelectObject(self.0, b);
-        Polygon(self.0, poly.as_ptr(), poly.len() as i32);
-        SelectObject(self.0, old);
-        DeleteObject(b);
-    }
-    unsafe fn trace(&self, pts: &[(i32, i32)], col: u32, style: usize) {
-        if style == 0 {
-            self.line(pts, (col >> 3) & 0x1f1f1f, 5);
-            self.line(pts, (col >> 2) & 0x3f3f3f, 3);
-        }
-        self.line(pts, col, 1)
-    }
-    unsafe fn ring(&self, x: i32, y: i32, r: i32, n: Option<f32>, color: u32, base: u32) {
-        // Render just the gauge into a small top-down DIB, with one pixel of edge coverage.
-        let radius = r as f32 * self.1;
-        let half = if r > 20 { 2.4 } else { 1.35 } * self.1;
-        let pad = (radius + half + 1.).ceil() as i32;
-        let side = pad * 2;
-        let bg = GetPixel(self.0, self.p(x), self.p(y));
-        let dib = |v: u32| v.swap_bytes() >> 8;
-        let mut pixels = vec![dib(bg); (side * side) as usize];
-        let start = n.unwrap_or(0.) * std::f32::consts::TAU / 100.;
-        let (ex, ey) = (radius * start.sin(), -radius * start.cos());
-        for j in 0..side {
-            for i in 0..side {
-                let dx = (i - pad) as f32 + 0.5;
-                let dy = (j - pad) as f32 + 0.5;
-                let cover =
-                    (half + 0.5 - ((dx * dx + dy * dy).sqrt() - radius).abs()).clamp(0., 1.);
-                if cover == 0. {
-                    continue;
-                }
-                let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
-                let amount = if start <= 0. {
-                    0.
-                } else if angle <= start {
-                    1.
-                } else {
-                    (half + 0.5 - (dx.hypot(dy + radius)).min((dx - ex).hypot(dy - ey)))
-                        .clamp(0., 1.)
-                };
-                pixels[(j * side + i) as usize] = dib(blend(bg, blend(base, color, amount), cover));
+        let mut min_y = base;
+        let mut pb = PathBuilder::new();
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            min_y = min_y.min(y);
+            let (fx, fy) = (self.f(x), self.f(y));
+            if i == 0 {
+                pb.move_to(fx, fy);
+            } else {
+                pb.line_to(fx, fy);
             }
         }
-        let mut info: BITMAPINFO = zeroed();
-        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as _;
-        info.bmiHeader.biWidth = side;
-        info.bmiHeader.biHeight = -side;
-        info.bmiHeader.biPlanes = 1;
-        info.bmiHeader.biBitCount = 32;
-        SetDIBitsToDevice(
-            self.0,
-            self.p(x) - pad,
-            self.p(y) - pad,
-            side as _,
-            side as _,
-            0,
-            0,
-            0,
-            side as _,
-            pixels.as_ptr().cast(),
-            &info,
-            DIB_RGB_COLORS,
-        );
+        pb.line_to(self.f(pts[pts.len() - 1].0), self.f(base));
+        pb.line_to(self.f(pts[0].0), self.f(base));
+        pb.close();
+        if let Some(path) = pb.finish() {
+            let top = self.f(min_y);
+            let bot = self.f(base).max(top + 1.);
+            let shader = LinearGradient::new(
+                Point::from_xy(0., top),
+                Point::from_xy(0., bot),
+                vec![
+                    GradientStop::new(0.0, sk_color(color, 110)),
+                    GradientStop::new(1.0, sk_color(color, 0)),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            );
+            let paint = if let Some(shader) = shader {
+                let mut p = Paint::default();
+                p.shader = shader;
+                p.anti_alias = true;
+                p
+            } else {
+                solid_paint(color, 60)
+            };
+            self.pix.borrow_mut().fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    unsafe fn trace(&self, pts: &[(i32, i32)], col: u32, style: usize) {
+        if matches!(style, SOFT | GLASS | LIQUID) {
+            self.stroke_pts(pts, col, 48, 4.5 * self.scale);
+        }
+        self.stroke_pts(pts, col, 255, (1.75 * self.scale).max(1.4));
+    }
+    unsafe fn ring(&self, x: i32, y: i32, r: i32, n: Option<f32>, color: u32, base: u32) {
+        let cx = self.f(x);
+        let cy = self.f(y);
+        let rad = self.f(r);
+        let sw = if r > 20 { 5.4 } else { 3.0 } * self.scale;
+        let mut stroke = Stroke::default();
+        stroke.width = sw;
+        stroke.line_cap = LineCap::Round;
+        let mut pix = self.pix.borrow_mut();
+        if let Some(track) = PathBuilder::from_circle(cx, cy, rad) {
+            pix.stroke_path(
+                &track,
+                &solid_paint(base, 145),
+                &stroke,
+                Transform::identity(),
+                None,
+            );
+        }
+        let pct = n.unwrap_or(0.).clamp(0., 100.);
+        if pct > 0.2 {
+            let steps = ((pct * 0.72).ceil() as usize).max(8);
+            let sweep = pct * std::f32::consts::TAU / 100.;
+            let mut pb = PathBuilder::new();
+            let (mut ex, mut ey) = (cx, cy - rad);
+            for i in 0..=steps {
+                let a = -std::f32::consts::FRAC_PI_2 + sweep * (i as f32 / steps as f32);
+                let (px, py) = (cx + rad * a.cos(), cy + rad * a.sin());
+                if i == 0 {
+                    pb.move_to(px, py);
+                } else {
+                    pb.line_to(px, py);
+                }
+                ex = px;
+                ey = py;
+            }
+            if let Some(arc) = pb.finish() {
+                let mut glow = Stroke::default();
+                glow.width = sw * 1.9;
+                glow.line_cap = LineCap::Round;
+                pix.stroke_path(
+                    &arc,
+                    &solid_paint(color, 44),
+                    &glow,
+                    Transform::identity(),
+                    None,
+                );
+                pix.stroke_path(
+                    &arc,
+                    &solid_paint(color, 255),
+                    &stroke,
+                    Transform::identity(),
+                    None,
+                );
+                if r > 20 {
+                    if let Some(tip) = PathBuilder::from_circle(ex, ey, sw * 0.28) {
+                        pix.fill_path(
+                            &tip,
+                            &solid_paint(blend(color, rgb(0xff, 0xff, 0xff), 0.55), 220),
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+            }
+        }
     }
     unsafe fn center_w(&self, x: i32, y: i32, size: i32, weight: i32, col: u32, t: &str) {
-        SetTextAlign(self.0, TA_CENTER);
+        let prev = self.align.get();
+        self.align.set(TA_CENTER);
         self.text(x, y, size, weight, col, t);
-        SetTextAlign(self.0, TA_LEFT);
+        self.align.set(prev);
     }
     unsafe fn center(&self, x: i32, y: i32, size: i32, col: u32, t: &str) {
         self.center_w(x, y, size, 600, col, t)
@@ -792,9 +1144,18 @@ impl Canvas {
                 self.label(x + 25, y - 9, 11, sub, title);
                 self.value(x + 58, y - 11, 15, fg, &value);
                 if !row {
-                    self.card(x, y + 21, 94, 3, rule);
+                    self.fill_rr(self.f(x), self.f(y + 21), self.f(94), self.f(4), 2. * self.scale, rule, 150);
                     if let Some(n) = n {
-                        self.card(x, y + 21, (n * 0.94) as i32, 3, accent);
+                        let fw = (n * 0.94).max(4.);
+                        self.fill_rr_grad(
+                            self.f(x),
+                            self.f(y + 21),
+                            fw * self.scale,
+                            self.f(4),
+                            2. * self.scale,
+                            blend(accent, rgb(0xff, 0xff, 0xff), 0.25),
+                            accent,
+                        );
                     }
                 }
                 continue;
@@ -814,9 +1175,9 @@ impl Canvas {
             self.tile(12, y, 342, 59, k);
             self.label(21, y + 9, 15, if swiss { fg } else { accent }, title);
             self.caption(21, y + 31, 12, sub, &detail);
-            SetTextAlign(self.0, TA_RIGHT);
+            self.set_align(TA_RIGHT);
             self.value(345, y + 12, 25, fg, &value);
-            SetTextAlign(self.0, TA_LEFT);
+            self.set_align(TA_LEFT);
             let base = y + 46;
             match c.graph {
                 2 => {
@@ -879,26 +1240,22 @@ pub unsafe fn paint(h: HWND) {
     let old = SelectObject(dc, buf);
     let pane = panes::index(h);
     let cur = CFG.get();
-    let bg = CreateSolidBrush(if pane == Some(3) {
+    let bg_col = if pane == Some(3) {
         panel_ink(cur)[0]
     } else {
         palette(cur).bg
-    });
-    FillRect(dc, &r, bg);
-    DeleteObject(bg);
+    };
     SetBkMode(dc, TRANSPARENT as _);
-    SelectObject(dc, GetStockObject(NULL_PEN));
     let c = CFG.get();
-    let canvas = Canvas(
-        dc,
-        r.right as f32
-            / match pane {
-                Some(3) => 366.,
-                Some(_) => 168.,
-                None => dimensions(c).0 as f32,
-            },
-    );
+    let scale = r.right as f32
+        / match pane {
+            Some(3) => 366.,
+            Some(_) => 168.,
+            None => dimensions(c).0 as f32,
+        };
+    let canvas = Canvas::new(dc, scale, r.right as u32, r.bottom as u32, bg_col);
     HISTORY.with_borrow(|v| canvas.content(c, v, pane));
+    canvas.flush_to_dc();
     BitBlt(target, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
     SelectObject(dc, old);
     if TEST.get() && c.editing {

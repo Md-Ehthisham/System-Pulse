@@ -5,7 +5,7 @@
 # System Pulse
 
 **Ultra-lightweight native Windows CPU, GPU & RAM desktop widget — built in Rust.**  
-*8 visual styles · Taskbar dock or floating · Detachable gauges · ~450 KB binary · Zero Electron bloat.*
+*8 visual styles · Taskbar dock or floating · Detachable gauges · ~830 KB binary · Zero Electron bloat.*
 
 [![Latest Release](https://img.shields.io/github/v/release/Md-Ehthisham/System-Pulse?style=for-the-badge&color=75efaa&labelColor=10151e)](https://github.com/Md-Ehthisham/System-Pulse/releases/latest)
 [![Total Downloads](https://img.shields.io/github/downloads/Md-Ehthisham/System-Pulse/total?style=for-the-badge&color=58a6ff&labelColor=10151e)](https://github.com/Md-Ehthisham/System-Pulse/releases/latest)
@@ -28,7 +28,7 @@
     </td>
     <td align="center">
       <a href="https://github.com/Md-Ehthisham/System-Pulse/releases/latest/download/system-pulse.exe">
-        <img src="https://img.shields.io/badge/📦_Portable_EXE-system--pulse.exe_(450_KB)-1f6feb?style=for-the-badge" alt="Download Portable EXE" />
+        <img src="https://img.shields.io/badge/📦_Portable_EXE-system--pulse.exe_(830_KB)-1f6feb?style=for-the-badge" alt="Download Portable EXE" />
       </a>
       <br />
       <sub>Zero install · Drop anywhere and run</sub>
@@ -58,7 +58,7 @@
 
 Most desktop monitors ship a 150 MB Chromium/Electron runtime just to show three numbers. **System Pulse** is written in **Rust** directly against native **Win32 + GDI** with a buffered once-per-second redraw and no GPU renderer overhead:
 
-- **🪶 Featherweight footprint**: ~450 KB executable, ~15 MB RAM, negligible CPU usage.
+- **🪶 Featherweight footprint**: ~830 KB executable, ~12 MB RAM, negligible CPU usage.
 - **🎨 8 Styles × Light & Dark**: **Soft UI**, **Orbit**, **Brutal**, **Swiss**, **Bento**, **Clay**, **Glass** (Windows compositor blur with translucent fallback), and **Liquid**.
 - **📊 3 Visualization Modes**: **Trace** (60-second sparkline), **Bars** (30 samples), or **Meter** (instant readout). *Soft UI and Orbit render live progress rings.*
 - **📌 Taskbar Dock or Floating**: Dock to the bottom-right of your monitor's usable desktop (with optional hover-to-expand) or float anywhere with always-on-top and opacity controls.

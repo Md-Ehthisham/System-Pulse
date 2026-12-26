@@ -244,18 +244,27 @@ pub unsafe fn glass(h: HWND, c: Config) {
         bytes: usize,
     }
     let enabled = (c.style == draw::GLASS || c.style == draw::LIQUID) && c.blur > 0;
-    thread_local! {static LAST:Cell<Option<bool>>=const{Cell::new(None)};}
-    if LAST.replace(Some(enabled)) != Some(enabled) {
+    let key = (enabled, c.blur, c.light);
+    thread_local! {static LAST:Cell<Option<(bool, usize, bool)>>=const{Cell::new(None)};}
+    if LAST.replace(Some(key)) != Some(key) {
         let dll = GetModuleHandleW(wide("user32.dll").as_ptr());
         if let Some(p) = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
             dll,
             c"SetWindowCompositionAttribute".as_ptr().cast(),
         ) {
             let apply: unsafe extern "system" fn(HWND, *mut Data) -> i32 = std::mem::transmute(p);
+            let (state, color) = if !enabled {
+                (0, 0)
+            } else if c.blur == 2 {
+                // ACCENT_ENABLE_ACRYLICBLURBEHIND (AABBGGRR) for true frosted glassmorphism.
+                (4, if c.light { 0xB8_FF_F6_F0 } else { 0xAA_22_16_10 })
+            } else {
+                (3, 0)
+            };
             let mut policy = Accent {
-                state: if enabled { 3 } else { 0 },
-                flags: 0,
-                color: 0,
+                state,
+                flags: if state == 4 { 2 } else { 0 },
+                color,
                 animation: 0,
             };
             apply(
@@ -269,7 +278,7 @@ pub unsafe fn glass(h: HWND, c: Config) {
         }
     }
     let opacity = if enabled {
-        c.alpha.min(if c.blur == 1 { 222 } else { 184 })
+        c.alpha.min(if c.blur == 1 { 218 } else { 196 })
     } else {
         c.alpha
     };
