@@ -1,0 +1,11 @@
+/target/
+/dist/
+/*.bmp
+/smoke.log
+/preview.png
+/appearance.png
+/panel.png
+/style-*.png
+/detached-*.png
+/*.zip
+/.env*
